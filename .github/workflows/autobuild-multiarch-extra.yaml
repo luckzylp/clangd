@@ -31,9 +31,11 @@
 #     builds; dropping `runtimes` from it makes that target much cheaper, at
 #     the price of shipping headers without lib/ and share/ (the verification
 #     step then skips those two checks by itself).
-#   - winarm64 can still hit C1001 on another translation unit. The failure
-#     reporter names the file; `cflags: /O1 /DNDEBUG` is the workaround
-#     Microsoft documents for this class of defect.
+#   - winarm64 hit C1001 again on the first run of this workflow, this time on
+#     clang/lib/Serialization/ASTWriterDecl.cpp inside the STL's <xmemory>.
+#     It is built with /O1 /Ob1 now (the MinSizeRel flag set), which is the
+#     workaround Microsoft documents for this class of defect; /Od is the next
+#     step down if another translation unit still crashes.
 name: Build winarm64 and macos-x86_64 binaries
 
 on:
@@ -117,7 +119,14 @@ jobs:
           os: windows-11-vs2026-arm
           msvc_arch: arm64
           msvc_component: ARM64
-          cflags: /O2 /DNDEBUG
+          # /O1 (CTest's MinSizeRel flag set) instead of /O2. With /O2 the arm64
+          # MSVC 14.52 dies with C1001 on clang/lib/Serialization/ASTWriterDecl.cpp,
+          # inside the STL's own <xmemory> (_Uninitialized_backout), and Microsoft's
+          # documented workaround for this class of defect is exactly this: build
+          # the failing target at a lower optimisation level. Costs maybe 10% of
+          # clangd's runtime speed on Windows arm64; correctness is unaffected.
+          # If a later commit still ICEs, /Od is the next step down.
+          cflags: /O1 /Ob1 /DNDEBUG
           # What Ninja builds. `runtimes` is what fills lib/clang/<ver>/{lib,share},
           # which is why the archives look like the official ones; drop it only
           # if this target runs out of time.
