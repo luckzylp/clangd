@@ -15,8 +15,8 @@ stack, so a binary can be reproduced from this table alone.
 | CMake | 3.31.6 on Linux and macOS (pinned; current LLVM requires >= 3.31); Windows uses the runner image's CMake, which satisfies the same requirement |
 | Reported version | `clangd --version` prints the LLVM version of the commit above (development build, currently 24.0.0) |
 | Build type | Release, `-DNDEBUG`, assertions off, no LTO |
-| Targets built | `clangd`, `clangd-indexer`, `clangd-index-server`, `clang-resource-headers` |
-| Runtime libraries | none: compiler-rt and openmp are neither built nor shipped |
+| Targets built | `clangd`, `clangd-indexer`, `clangd-index-server`, `runtimes` (compiler-rt + openmp) |
+| Runtime libraries | compiler-rt and openmp, packaged under `lib/clang/<version>/lib` as upstream does |
 
 | Target | Runner | Toolchain | C++ runtime | zlib | BoringSSL |
 | --- | --- | --- | --- | --- | --- |
@@ -47,9 +47,13 @@ reference, which is why a 2.18-whitelisted build still runs on 2.17 systems.
 
 | Asset | Contents |
 | --- | --- |
-| `clangd-<target>-<tag>.zip` | `bin/clangd`, builtin headers (`lib/clang/<version>/include`), sanitizer ignorelists (`lib/clang/<version>/share`), licence |
-| `clangd_indexing_tools-<target>-<tag>.zip` | `clangd-indexer`, `clangd-index-server`, builtin headers and ignorelists, licence |
+| `clangd-<target>-<tag>.zip` | `bin/clangd`, the clang resource directory `lib/clang/<version>/{include,lib,share}`, licence |
+| `clangd_indexing_tools-<target>-<tag>.zip` | `clangd-indexer`, `clangd-index-server`, the same resource directory, licence |
 | `clangd-debug-symbols-windows-x86_64-<tag>.7z` | PDB for the Windows build |
+
+The layout is the one `clangd/clangd` publishes - `bin/`, `lib/clang/<version>/`
+with `include/` (builtin headers), `lib/` (compiler-rt runtimes for the target
+platform) and `share/` (sanitizer ignorelists) - plus the licence at the root.
 
 ## Differences from the upstream `autobuild.yaml` pipeline
 
@@ -94,17 +98,6 @@ intentional:
   throughput of the remote index client is affected.
 - **macOS uses the SDK zlib.** gRPC's bundled zlib does not compile against
   the macOS 15 SDK, so the build uses the one shipped in the SDK.
-- **No compiler-rt or openmp in any package.** The archives published
-  upstream carry about 31 MB of sanitizer, fuzzer, profile and builtins
-  runtimes under `lib/clang/<version>/lib` (7.5 MB compressed on Windows,
-  roughly a quarter of that package). clangd cannot use them: it parses
-  code, it does not generate code or link a binary. What is kept is exactly
-  what clang reads from the resource directory - the builtin headers, and
-  the four sanitizer ignorelists in `share/` that the driver loads for
-  `-fsanitize=` projects (a missing `cfi_ignorelist.txt` is even a hard
-  driver error). Those are copied straight from
-  `compiler-rt/lib/sanitizer_ignorelists`, which is the same set of files
-  compiler-rt installs.
 - **The compatibility gate runs before packaging**, not after the upload, so a
   binary that needs a newer glibc never becomes a published artifact.
 - **Actions run on Node 24** (`checkout@v5`, `upload-artifact@v7`,
