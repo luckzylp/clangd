@@ -307,12 +307,6 @@ jobs:
           grpc_cmake: >-
             "-DOPENSSL_NO_ASM=ON"
             "-DgRPC_ZLIB_PROVIDER=package"
-          # compiler-rt on Darwin builds variants for macOS, iOS, tvOS and
-          # watchOS, none of which clangd uses - it only needs the builtin
-          # headers under lib/clang/<ver>/include - and they cost time this job
-          # does not have. Request the resource headers explicitly instead, so
-          # lib/clang still exists for the archive step.
-          targets: clangd clangd-indexer clangd-index-server clang-resource-headers
           exe: ""
     steps:
     - name: Clone build scripts
@@ -462,7 +456,8 @@ jobs:
         cmake -G Ninja -S llvm-project/llvm -B ${{ env.CLANGD_DIR }}
         "-DLLVM_ENABLE_PROJECTS=clang;clang-tools-extra"
         "-DCLANG_ENABLE_CIR=OFF"
-        "-DLLVM_ENABLE_RUNTIMES=compiler-rt;openmp"
+        # No -DLLVM_ENABLE_RUNTIMES: compiler-rt and openmp are neither built
+        # nor shipped (see "Assemble the clang resource directory" below).
         "-DLLVM_ENABLE_ASSERTIONS=OFF"
         "-DLLVM_ENABLE_BACKTRACES=ON"
         "-DLLVM_ENABLE_TERMINFO=OFF"
@@ -487,8 +482,18 @@ jobs:
     # carrying a patch against LLVM's source.
     - name: Ninja
       run: >
-        ninja -C ${{ env.CLANGD_DIR }} ${{ matrix.config.targets ||
-        'clangd clangd-indexer clangd-index-server runtimes' }}
+        ninja -C ${{ env.CLANGD_DIR }} clangd clangd-indexer clangd-index-server
+        clang-resource-headers
+        mkdir -p "$res/share"
+        cp llvm-project/compiler-rt/lib/sanitizer_ignorelists/*_ignorelist.txt "$res/share/"
+        ls -l "$res/include" | head -3
+        ls -l "$res/share"
+        # Guard the whole point of this step: no compiler-rt runtimes in the package.
+        test ! -d "$res/lib" || {
+          echo "::error::$res/lib exists - the build produced runtimes that should not be shipped"
+          exit 1
+        }
+
     # See "Report gRPC build errors" above: same trick for the LLVM/clangd
     # build, replaying the same target list so the failing translation unit is
     # rebuilt and its diagnostics get republished as annotations. No -k, so the
@@ -502,11 +507,29 @@ jobs:
           echo "::warning::no LLVM build.ninja (CLANGD_DIR=${CLANGD_DIR:-unset}) - configure did not complete"
           exit 0
         fi
-        ninja -C "$CLANGD_DIR" ${{ matrix.config.targets || 'clangd clangd-indexer clangd-index-server runtimes' }} 2>&1 |
+        ninja -C "$CLANGD_DIR" clangd clangd-indexer clangd-index-server \
+          clang-resource-headers 2>&1 |
           grep -a -E "error:|FAILED:|fatal error|undefined reference" |
           head -5 | tr -d '\r' |
           while IFS= read -r line; do echo "::error::$(printf '%s' "$line" | sed 's/%/%25/g')"; done
         exit 0
+    # clangd needs the builtin headers (stddef.h, stdarg.h, arm_neon.h, ...) that
+    # clang adds from <resource dir>/include, and the compiler driver looks up
+    # default sanitizer ignorelists in <resource dir>/share. compiler-rt installs
+    # both, but it also installs 30 MB of sanitizer/fuzzer/profile runtimes into
+    # <resource dir>/lib that clangd can never load: it does not generate code or
+    # link anything. Build only clang-resource-headers and copy the four
+    # ignorelists from the compiler-rt sources, exactly as
+    # compiler-rt/lib/sanitizer_ignorelists/CMakeLists.txt does.
+    - name: Assemble the clang resource directory
+      shell: bash
+      run: |
+        set -euo pipefail
+        res="$CLANGD_DIR/lib/clang/$(ls "$CLANGD_DIR/lib/clang" | head -1)"
+        test -f "$res/include/stddef.h" || {
+          echo "::error::builtin headers missing at $res/include (clang-resource-headers did not run)"
+          exit 1
+        }
     # Same check as the original workflow's "Check binary compatibility" step,
     # run before archiving so a bad binary never even becomes an artifact. If
     # it fails it prints the offending symbol@version pairs: force an older
