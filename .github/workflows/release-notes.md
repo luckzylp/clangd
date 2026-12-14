@@ -15,6 +15,8 @@ stack, so a binary can be reproduced from this table alone.
 | CMake | 3.31.6 on Linux and macOS (pinned; current LLVM requires >= 3.31); Windows uses the runner image's CMake, which satisfies the same requirement |
 | Reported version | `clangd --version` prints the LLVM version of the commit above (development build, currently 24.0.0) |
 | Build type | Release, `-DNDEBUG`, assertions off, no LTO |
+| Targets built | `clangd`, `clangd-indexer`, `clangd-index-server`, `clang-resource-headers` |
+| Runtime libraries | none: compiler-rt and openmp are neither built nor shipped |
 
 | Target | Runner | Toolchain | C++ runtime | zlib | BoringSSL |
 | --- | --- | --- | --- | --- | --- |
@@ -45,8 +47,8 @@ reference, which is why a 2.18-whitelisted build still runs on 2.17 systems.
 
 | Asset | Contents |
 | --- | --- |
-| `clangd-<target>-<tag>.zip` | `bin/clangd`, builtin headers (`lib/clang/<version>/include`), licence |
-| `clangd_indexing_tools-<target>-<tag>.zip` | `clangd-indexer`, `clangd-index-server`, builtin headers, licence |
+| `clangd-<target>-<tag>.zip` | `bin/clangd`, builtin headers (`lib/clang/<version>/include`), sanitizer ignorelists (`lib/clang/<version>/share`), licence |
+| `clangd_indexing_tools-<target>-<tag>.zip` | `clangd-indexer`, `clangd-index-server`, builtin headers and ignorelists, licence |
 | `clangd-debug-symbols-windows-x86_64-<tag>.7z` | PDB for the Windows build |
 
 ## Differences from the upstream `autobuild.yaml` pipeline
@@ -90,10 +92,19 @@ intentional:
   builds would need NASM on PATH and macOS universal builds cannot use
   per-architecture assembly; Linux keeps the optimised assembly. Only the TLS
   throughput of the remote index client is affected.
-- **macOS uses the SDK zlib and skips the runtimes.** gRPC's bundled zlib does
-  not compile against the macOS 15 SDK, and compiler-rt on Darwin builds
-  variants for macOS, iOS, tvOS and watchOS that clangd never uses. The macOS
-  archive therefore contains the builtin headers only, no `libclang_rt`.
+- **macOS uses the SDK zlib.** gRPC's bundled zlib does not compile against
+  the macOS 15 SDK, so the build uses the one shipped in the SDK.
+- **No compiler-rt or openmp in any package.** The archives published
+  upstream carry about 31 MB of sanitizer, fuzzer, profile and builtins
+  runtimes under `lib/clang/<version>/lib` (7.5 MB compressed on Windows,
+  roughly a quarter of that package). clangd cannot use them: it parses
+  code, it does not generate code or link a binary. What is kept is exactly
+  what clang reads from the resource directory - the builtin headers, and
+  the four sanitizer ignorelists in `share/` that the driver loads for
+  `-fsanitize=` projects (a missing `cfi_ignorelist.txt` is even a hard
+  driver error). Those are copied straight from
+  `compiler-rt/lib/sanitizer_ignorelists`, which is the same set of files
+  compiler-rt installs.
 - **The compatibility gate runs before packaging**, not after the upload, so a
   binary that needs a newer glibc never becomes a published artifact.
 - **Actions run on Node 24** (`checkout@v5`, `upload-artifact@v7`,
