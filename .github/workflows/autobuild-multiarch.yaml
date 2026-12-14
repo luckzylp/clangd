@@ -456,8 +456,7 @@ jobs:
         cmake -G Ninja -S llvm-project/llvm -B ${{ env.CLANGD_DIR }}
         "-DLLVM_ENABLE_PROJECTS=clang;clang-tools-extra"
         "-DCLANG_ENABLE_CIR=OFF"
-        # No -DLLVM_ENABLE_RUNTIMES: compiler-rt and openmp are neither built
-        # nor shipped (see "Assemble the clang resource directory" below).
+        "-DLLVM_ENABLE_RUNTIMES=compiler-rt;openmp"
         "-DLLVM_ENABLE_ASSERTIONS=OFF"
         "-DLLVM_ENABLE_BACKTRACES=ON"
         "-DLLVM_ENABLE_TERMINFO=OFF"
@@ -483,16 +482,7 @@ jobs:
     - name: Ninja
       run: >
         ninja -C ${{ env.CLANGD_DIR }} clangd clangd-indexer clangd-index-server
-        clang-resource-headers
-        mkdir -p "$res/share"
-        cp llvm-project/compiler-rt/lib/sanitizer_ignorelists/*_ignorelist.txt "$res/share/"
-        ls -l "$res/include" | head -3
-        ls -l "$res/share"
-        # Guard the whole point of this step: no compiler-rt runtimes in the package.
-        test ! -d "$res/lib" || {
-          echo "::error::$res/lib exists - the build produced runtimes that should not be shipped"
-          exit 1
-        }
+        runtimes
 
     # See "Report gRPC build errors" above: same trick for the LLVM/clangd
     # build, replaying the same target list so the failing translation unit is
@@ -508,28 +498,33 @@ jobs:
           exit 0
         fi
         ninja -C "$CLANGD_DIR" clangd clangd-indexer clangd-index-server \
-          clang-resource-headers 2>&1 |
+          runtimes 2>&1 |
           grep -a -E "error:|FAILED:|fatal error|undefined reference" |
           head -5 | tr -d '\r' |
           while IFS= read -r line; do echo "::error::$(printf '%s' "$line" | sed 's/%/%25/g')"; done
         exit 0
-    # clangd needs the builtin headers (stddef.h, stdarg.h, arm_neon.h, ...) that
-    # clang adds from <resource dir>/include, and the compiler driver looks up
-    # default sanitizer ignorelists in <resource dir>/share. compiler-rt installs
-    # both, but it also installs 30 MB of sanitizer/fuzzer/profile runtimes into
-    # <resource dir>/lib that clangd can never load: it does not generate code or
-    # link anything. Build only clang-resource-headers and copy the four
-    # ignorelists from the compiler-rt sources, exactly as
-    # compiler-rt/lib/sanitizer_ignorelists/CMakeLists.txt does.
-    - name: Assemble the clang resource directory
+    # The archives published by clangd/clangd carry bin/, the licence, and the
+    # whole clang resource directory: lib/clang/<ver>/{include,lib,share}.
+    # Building runtimes is what fills lib/ and share/ (compiler-rt installs
+    # both), so packaging is byte-for-byte the upstream layout; this step only
+    # proves all three pieces are present. Missing include/ breaks parsing of
+    # anything that pulls in stddef.h, missing share/ makes the driver fail for
+    # -fsanitize=cfi projects, and a missing lib/ means the layout is short of
+    # what the official archives ship.
+    - name: Verify the clang resource directory
       shell: bash
       run: |
         set -euo pipefail
         res="$CLANGD_DIR/lib/clang/$(ls "$CLANGD_DIR/lib/clang" | head -1)"
-        test -f "$res/include/stddef.h" || {
-          echo "::error::builtin headers missing at $res/include (clang-resource-headers did not run)"
+        for f in include/stddef.h share/cfi_ignorelist.txt; do
+          test -f "$res/$f" || { echo "::error::missing $res/$f"; exit 1; }
+        done
+        test -n "$(ls -A "$res/lib" 2>/dev/null)" || {
+          echo "::error::$res/lib is empty - compiler-rt runtimes were not built"
           exit 1
         }
+        du -sh "$res"/include "$res"/lib "$res"/share
+
     # Same check as the original workflow's "Check binary compatibility" step,
     # run before archiving so a bad binary never even becomes an artifact. If
     # it fails it prints the offending symbol@version pairs: force an older
